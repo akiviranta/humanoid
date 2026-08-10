@@ -1,0 +1,12 @@
+[project]
+name = "op3-soccer-simulation"
+version = "0.1.0"
+description = "A plain MuJoCo reconstruction of the OP3 soccer simulation environment"
+requires-python = ">=3.10"
+dependencies = [
+  "mujoco>=3.1",
+  "numpy>=1.24",
+]
+
+[tool.uv]
+package = false
