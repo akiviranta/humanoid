@@ -10,8 +10,8 @@ if [ ! -x "$PYTHON" ] || [ ! -x "$MJPYTHON" ]; then
   exit 1
 fi
 
-OP3_PYTHON_LIBDIR=$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')
-DYLD_FALLBACK_LIBRARY_PATH="$OP3_PYTHON_LIBDIR${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+PYTHON_LIBDIR=$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')
+DYLD_FALLBACK_LIBRARY_PATH="$PYTHON_LIBDIR${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
 export DYLD_FALLBACK_LIBRARY_PATH
 
-exec "$MJPYTHON" -m simulation.viewer
+exec "$MJPYTHON" -m simulation.viewer "$@"

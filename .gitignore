@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+
+# macOS
+.DS_Store
+
+# Copyrighted papers and generated run outputs
+/papers/
+/results/
+
+# External robot repositories and model assets; keep their licenses upstream.
+/assets/
+/mujoco_menagerie/

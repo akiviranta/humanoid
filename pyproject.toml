@@ -1,12 +1,39 @@
 [project]
-name = "op3-soccer-simulation"
+name = "humanoid-soccer-simulation"
 version = "0.1.0"
-description = "A plain MuJoCo reconstruction of the OP3 soccer simulation environment"
+description = "A plain MuJoCo soccer simulation for small humanoid robots"
 requires-python = ">=3.10"
 dependencies = [
-  "mujoco>=3.1",
+  "mujoco>=3.3",
   "numpy>=1.24",
 ]
 
 [tool.uv]
 package = false
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "ruff>=0.17.5",
+]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["assets", "mujoco_menagerie"]
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, import sorting, bugbear, pyupgrade, missing annotations.
+select = ["E", "F", "W", "I", "B", "UP", "ANN"]
+
+[tool.ruff.lint.per-file-ignores]
+# The MJCF template reads best with one element per line.
+"simulation/pitch.py" = ["E501"]
+
+[tool.mypy]
+strict = true
+files = ["simulation", "tests"]
+
+[[tool.mypy.overrides]]
+# mujoco ships no type information, so its objects are `Any` to mypy.
+module = ["mujoco", "mujoco.*"]
+ignore_missing_imports = true

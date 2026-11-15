@@ -1,1 +1,1 @@
-"""Plain MuJoCo environment for the OP3 soccer simulation."""
+"""MuJoCo environments and robot definitions for humanoid soccer."""

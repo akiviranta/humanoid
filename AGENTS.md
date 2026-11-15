@@ -2,86 +2,155 @@
 
 ## Project
 
-Replicating the **simulation environment** from Haarnoja et al. 2023,
-*"Learning Agile Soccer Skills for a Bipedal Robot with Deep Reinforcement
-Learning"* (arXiv:2304.13653), ahead of physical OP3 hardware arriving.
-The paper trains a Robotis OP3 humanoid to play 1v1 soccer via a two-stage
-RL pipeline (DMPO), then transfers zero-shot to real robots. The paper does
-not release code — there is no upstream repo to clone or diff against.
-Everything here is a from-scratch reconstruction from the paper's text.
+This project reconstructs a MuJoCo-based soccer simulation for eventual
+zero-shot transfer to physical humanoid robots. The long-term demonstration
+is a 1v1 football match between two robots, first in simulation and later on
+hardware.
+
+The supported robot targets are:
+
+- **ToddlerBot**, an open-source small humanoid platform.
+- **Berkeley Humanoid Lite**, an open-source Berkeley humanoid platform.
+
+The reference is Haarnoja et al. 2023, *Learning Agile Soccer Skills for a
+Bipedal Robot with Deep Reinforcement Learning* (arXiv:2304.13653), which used
+the Robotis OP3. The OP3 is available as a third robot in the same environment
+for comparison with the paper; it is not a deployment target. Do not treat
+OP3-specific assumptions as requirements for either target robot.
+
+There is exactly one environment, `simulation/soccer_env.py`, configured by
+robot placements and a pitch configuration. Do not add a second environment
+class for a new robot or task variant; extend the configuration instead.
 
 ## Current phase
 
-**Simulation environment only.** No RL algorithm, no reward functions, no
-training loop, no self-play, no domain randomization yet. The goal right
-now is a correct, steppable MuJoCo environment that can be driven with
-random or scripted actions and visually sanity-checked in the viewer.
+**Simulation environment first.** The robots are not currently available to
+the lab, so prioritize a correct, steppable, visually sanity-checkable MuJoCo
+environment for both platforms using official public models/assets where
+available. It must be possible to drive each robot with random or scripted
+actions before any learning system is added. Hardware integration, motor
+drivers, and ROS 2 deployment are deferred until the corresponding physical
+platform is acquired.
 
-Do not add RL training code, gymnasium wrappers, or DMPO/MPO implementation
-work unless explicitly asked — that is a deliberately separate, later phase.
+Do not add RL algorithms, reward functions, training loops, self-play,
+teacher-policy distillation, domain randomization, vision/NeRF observations,
+or Gym/Gymnasium wrappers unless explicitly requested. These are later
+phases, not implicit next steps.
 
-## Author's intent for this phase
+The simulation should be easy to run through `uv`, with a small smoke test
+and a graphical viewer command documented for each supported scene.
 
-The person working on this wants to learn MuJoCo and MJCF hands-on rather
-than have an agent generate the environment wholesale. Prefer:
-- Explaining *why* something is structured a certain way over just producing
-  a finished file.
-- Small, reviewable increments over large generated diffs.
-- Flagging where the paper's spec is ambiguous and a judgment call was made,
-  rather than silently picking a default.
+## Author's intent
 
-## Stack
+The author wants to learn MuJoCo, MJCF, robot modeling, and deployment
+interfaces hands-on rather than receive a wholesale generated implementation.
 
-- Python, managed with **uv** (`uv add`, `uv sync`, `pyproject.toml`) —
-  not pip/conda directly.
-- `mujoco` (native Python bindings) as the primary physics/API layer.
-  `dm_control` is intentionally **not** used yet — the paper's own env is
-  dm_control-based, but staying in plain MuJoCo + MJCF while learning makes
-  it clearer what dm_control abstracts away later.
-- No gymnasium/gym API wrapper yet — keep the environment interface as a
-  plain Python class for now.
-- Must run on both **macOS (Apple Silicon)** and **Linux with an Nvidia
-  GPU**. At this phase nothing is GPU-bound (MuJoCo stepping is CPU-only),
-  so avoid introducing CUDA-only dependencies.
+- Prefer small, reviewable increments over large generated diffs.
+- Explain why a structure or abstraction is needed.
+- Surface ambiguous paper, hardware, or SDK details and label judgment calls.
+- Validate behavior in simulation before adding deployment plumbing.
+- Do not silently substitute a proxy robot, actuator, sensor, or transport for
+  the real target. Name the approximation and record what must be verified.
 
-## Robot model
+## Stack and workflow
 
-Uses the Robotis OP3 MJCF from `google-deepmind/mujoco_menagerie`
-(`robotis_op3/`), cloned locally (currently gitignored — may become a
-submodule later). Do not hand-build the robot model from scratch; wire the
-existing MJCF into the custom pitch scene via MJCF's `<include>` mechanism.
+- Manage Python and dependencies with **uv** (`uv add`, `uv sync`, `uv run`);
+  do not use pip or conda directly.
+- Use native `mujoco` and MJCF as the primary simulation/API layer.
+- Keep the simulation as a plain Python interface for now. Do not introduce
+  Gym/Gymnasium solely to make an environment look familiar.
+- Preserve macOS (Apple Silicon) and Linux compatibility. MuJoCo stepping is
+  CPU-based at this stage; do not add CUDA-only dependencies.
+- Keep GUI launch details and platform-specific workarounds in the relevant
+  README or run script, not hidden in library code.
+- Write typed Python. After each change run the tests, `ruff check`,
+  `ruff format --check`, and `mypy` (strict); the commands are in
+  `simulation/README.md`. MuJoCo ships no type information, so its objects
+  are untyped at that boundary.
 
-## Paper spec to follow (arXiv:2304.13653)
+## Architecture
 
-- **Pitch**: 5m x 4m, two goals with 0.8m opening width, bordered by ramps
-  to keep the ball in bounds (Section 2.1, Figure 1). Exact ramp geometry
-  isn't given in the paper — treat as a documented assumption.
-- **Control**: agent acts at 40 Hz. Actions pass through an exponential
-  filter before being applied: `u_t = 0.8 * u_{t-1} + 0.2 * a_t`, where
-  `a_t` is the raw policy output and `u_t` drives the position-controlled
-  joints (Section 2.1).
-- **Joint limits**: Appendix A.1, Table 4 — per-joint min/max in radians,
-  T-pose as the zero reference.
-- **Observations**: Table 1 — proprioception (joint positions, IMU linear
-  acceleration, angular velocity, gravity direction, previous action; last
-  5 timesteps stacked) plus game state (ball/opponent/goal positions and
-  velocities in the agent's egocentric frame).
-- **Action space**: 20-dimensional, one per actuated OP3 joint.
+Separate the project into layers so one policy backbone can eventually serve
+both robots without pretending their bodies are interchangeable:
 
-## Explicitly out of scope for now
+1. **Task and world**: pitch, goals, ball, opponent, state observations, and
+   episode mechanics.
+2. **Robot model**: one MJCF/model configuration per robot platform.
+3. **Robot interface**: normalized observations, action limits, timing, and
+   actuator/sensor mappings.
+4. **Intelligence**: shared policy/backbone where practical, with a
+   robot-specific action head or output adapter when joint count, ordering,
+   limits, gear ratios, or motor behavior differ.
+5. **Deployment**: hardware transport and safety/control-rate integration.
 
-- Reward functions, episode termination logic (Table 2, Section 3.2).
-- DMPO / MPO, distributional critic, any RL training loop.
-- Self-play, teacher policy distillation (Section 3.2.2).
-- Domain randomization, sim-to-real transfer techniques (Section 3.3).
-- Vision-based observations / NeRF rendering (Section 6.3) — state-based
-  observations only, as in the paper's main results.
+The normalized interface must not hide important morphology differences.
+Document coordinate conventions, joint ordering, units, limits, control mode,
+latency, and any action rescaling at the boundary. Prefer explicit
+configuration and typed mappings over positional assumptions spread through
+the code.
 
-## Working notes / open questions
+Do not couple the policy or simulation core directly to ROS 2 message types.
+Use an adapter boundary so simulation runs without ROS 2. Do not add
+hardware-transport code or select a motor API based only on assumptions while
+the robots are unavailable; capture those as future integration points instead.
 
-- Ramp geometry: not specified in the paper, using a reasonable low-angle
-  approximation.
-- Ball physical properties (mass, friction): not specified, using
-  reasonable size-5-ball-like defaults pending better data.
-- Exact substep count needed to hit 40 Hz control given MuJoCo's internal
-  timestep: to be determined and documented once decided.
+## Robot models and hardware assumptions
+
+Use the official or project-approved model/assets for ToddlerBot and Berkeley
+Humanoid Lite when available. Do not hand-build a replacement model merely to
+avoid integrating the real asset. If an asset is unavailable, use a clearly
+labeled proxy only as a temporary simulation milestone.
+
+Do not assume that both robots expose identical motors, joint layouts,
+firmware, control modes, or timing. Confirm each platform against its current
+official repository and hardware documentation before implementing deployment.
+
+ROS 2 is the intended integration direction for motor communication, but it is
+not yet a project fact for both platforms. Verify the supported ROS 2
+distribution, packages, message/API contract, low-level transport, and safety
+path separately for ToddlerBot and Berkeley Humanoid Lite. Keep ROS 2 out of
+the simulation dependency set unless it becomes necessary for an explicitly
+requested integration test.
+
+## Initial simulation contract
+
+The first environment contract remains state-based and steppable:
+
+- The control frequency must be explicit and derived from the MuJoCo physics
+  timestep and substep count.
+- Actions must have documented units, ordering, limits, and filtering.
+- Observations must have documented frame conventions and shapes.
+- A scene must load, advance for multiple steps, and be viewable with random
+  or scripted actions.
+- Provisional geometry and physical parameters must be recorded as
+  assumptions and revisited when robot or hardware data becomes available.
+
+The OP3 paper provides useful initial soccer reference values, not universal
+robot requirements: a 5 m x 4 m pitch, 0.8 m goal openings, boundary ramps,
+and 40 Hz control with `u_t = 0.8 * u_{t-1} + 0.2 * a_t`. The pitch and ball
+are scaled to the robot's size, and the ramps are made tall enough to keep the
+ball in play. Reuse the paper's values only where they make physical and
+architectural sense for the new targets.
+
+## Explicitly out of scope until requested
+
+- RL/MPO/DMPO implementation or training.
+- Reward design, termination design, self-play, or teacher distillation.
+- Domain randomization and sim-to-real training techniques.
+- Vision-based observations or NeRF rendering.
+- ROS 2 package generation, launch files, hardware motor commands, or driver
+  work before the corresponding physical robot is acquired and its official
+  interface and safety requirements can be verified.
+
+## Open questions to resolve explicitly
+
+- Official MJCF/URDF assets and licensing/integration method for both robots.
+- Exact joint list, ordering, limits, actuator types, and control modes for
+  each platform.
+- Whether a shared policy input/output representation is practical, and where
+  robot-specific adapters belong.
+- Supported ROS 2 distributions and the actual motor communication path for
+  each robot.
+- Simulation timestep, control frequency, latency, and safety behavior for
+  eventual hardware deployment.
+- Pitch boundary geometry and ball physical parameters.
