@@ -24,18 +24,27 @@ class for a new robot or task variant; extend the configuration instead.
 
 ## Current phase
 
-**Simulation environment first.** The robots are not currently available to
-the lab, so prioritize a correct, steppable, visually sanity-checkable MuJoCo
-environment for both platforms using official public models/assets where
-available. It must be possible to drive each robot with random or scripted
-actions before any learning system is added. Hardware integration, motor
-drivers, and ROS 2 deployment are deferred until the corresponding physical
-platform is acquired.
+**Second waterfall: learned locomotion for ToddlerBot.** The plan and its
+gates are in `waterfall/second_iteration.md`; the first waterfall (the
+simulation environment) is in `waterfall/first_iteration.md`. One waterfall
+is one full feature set, followed by a review before the next one starts.
 
-Do not add RL algorithms, reward functions, training loops, self-play,
-teacher-policy distillation, domain randomization, vision/NeRF observations,
-or Gym/Gymnasium wrappers unless explicitly requested. These are later
-phases, not implicit next steps.
+In scope now: running and training get-up and velocity-commanded walking
+policies for ToddlerBot, evaluating them in `SoccerEnv`, and producing videos
+from saved checkpoints. Training never renders; visualisation is a separate
+step that loads a checkpoint.
+
+Training builds on ToddlerBot's upstream stack (MJX and PPO in the
+`hshi74/toddlerbot` repository) rather than a reimplementation. Upstream runs
+in its own environment with its own pinned dependencies; this repository
+consumes its exported policies. Do not copy upstream training code into this
+repository or add its dependencies here without an explicit decision.
+
+Soccer tasks, self-play, and anything on the pitch beyond evaluating
+locomotion policies belong to the third waterfall. Hardware integration,
+motor drivers, and ROS 2 deployment are deferred until the corresponding
+physical platform is acquired. Berkeley Humanoid Lite stays loadable and
+tested but gets no training work in this waterfall.
 
 The simulation should be easy to run through `uv`, with a small smoke test
 and a graphical viewer command documented for each supported scene.
@@ -59,8 +68,10 @@ interfaces hands-on rather than receive a wholesale generated implementation.
 - Use native `mujoco` and MJCF as the primary simulation/API layer.
 - Keep the simulation as a plain Python interface for now. Do not introduce
   Gym/Gymnasium solely to make an environment look familiar.
-- Preserve macOS (Apple Silicon) and Linux compatibility. MuJoCo stepping is
-  CPU-based at this stage; do not add CUDA-only dependencies.
+- Preserve macOS (Apple Silicon) and Linux compatibility for everything in
+  this repository: simulation, policy inference, evaluation, and video. Only
+  training needs an NVIDIA GPU, and it runs in the upstream environment, so
+  this repository takes no CUDA-only dependencies.
 - Keep GUI launch details and platform-specific workarounds in the relevant
   README or run script, not hidden in library code.
 - Write typed Python. After each change run the tests, `ruff check`,
@@ -134,10 +145,12 @@ architectural sense for the new targets.
 
 ## Explicitly out of scope until requested
 
-- RL/MPO/DMPO implementation or training.
-- Reward design, termination design, self-play, or teacher distillation.
-- Domain randomization and sim-to-real training techniques.
+- Soccer rewards, 1v1 tasks, self-play, and teacher distillation (third
+  waterfall).
+- A reimplementation of PPO, MPO/DMPO, or a batched simulator in this
+  repository.
 - Vision-based observations or NeRF rendering.
+- Gym/Gymnasium wrappers around `SoccerEnv`.
 - ROS 2 package generation, launch files, hardware motor commands, or driver
   work before the corresponding physical robot is acquired and its official
   interface and safety requirements can be verified.
