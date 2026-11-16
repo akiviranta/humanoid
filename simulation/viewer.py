@@ -7,6 +7,8 @@ Examples:
     ./run_viewer.sh berkeley_humanoid_lite op3@1,1,90 --controller passive
     ./run_viewer.sh --empty
     ./run_viewer.sh --trajectory results/rollout.npz
+    ./run_viewer.sh toddlerbot@-1,0 --policy assets/toddlerbot/ckpts/WALK --command 0.05 0 0
+    ./run_viewer.sh toddlerbot@-1,0 --policy assets/toddlerbot/ckpts/GET_UP
 
 Each robot is ``NAME[@X,Y[,YAW_DEG]]`` in pitch-frame metres: the origin is
 the centre spot, +x points at the right goal, and yaw 0 faces +x. The pitch
@@ -23,8 +25,9 @@ import mujoco
 import mujoco.viewer
 import numpy as np
 
-from .baseline_controllers import CONTROLLERS
+from .baseline_controllers import CONTROLLERS, Controller
 from .soccer_env import ROBOTS, Placement, SoccerConfig, SoccerEnv
+from .toddlerbot_policy import PolicyController, add_policy_arguments, policy_config
 
 DEFAULT_ROBOTS = ("toddlerbot@-0.8,0,0", "toddlerbot@0.8,0,180")
 
@@ -41,6 +44,7 @@ def main() -> None:
         help=f"robots to place; NAME is one of {sorted(ROBOTS)}",
     )
     parser.add_argument("--controller", choices=sorted(CONTROLLERS), default="stand")
+    add_policy_arguments(parser)
     parser.add_argument("--empty", action="store_true", help="show the pitch without robots")
     parser.add_argument(
         "--trajectory", type=Path, help="replay a file saved by simulation.headless"
@@ -54,12 +58,22 @@ def main() -> None:
         saved = np.load(args.trajectory)
         trajectory, robots = saved["qpos"], [str(text) for text in saved["robots"]]
     try:
-        env = SoccerEnv(SoccerConfig([Placement.parse(text) for text in robots]))
+        placements = [Placement.parse(text) for text in robots]
+        env = SoccerEnv(policy_config(placements) if args.policy else SoccerConfig(placements))
     except ValueError as error:
         parser.error(str(error))
+    # A replay plays at the rate it was recorded at.
+    frame_dt = float(saved["control_dt"]) if args.trajectory else env.control_dt
     if trajectory is not None and trajectory.shape[1:] != (env.model.nq,):
         parser.error(f"trajectory does not match this scene (expected {env.model.nq} positions)")
-    controller = CONTROLLERS[args.controller]
+
+    def make_controller() -> Controller:
+        # A policy keeps state between steps, so each episode gets a new one.
+        if args.policy:
+            return PolicyController(args.policy, args.command)
+        return CONTROLLERS[args.controller]
+
+    controller = make_controller()
     rng = np.random.default_rng(args.seed)
 
     # The viewer's own Backspace reset returns to the model's zero pose, not
@@ -79,6 +93,7 @@ def main() -> None:
             frame_start = time.perf_counter()
             if reset_requested:
                 env.reset()
+                controller = make_controller()
                 reset_requested, index = False, 0
             if trajectory is None:
                 controller(env, rng)
@@ -87,7 +102,7 @@ def main() -> None:
                 mujoco.mj_forward(env.model, env.data)
                 index = (index + 1) % len(trajectory)
             viewer.sync()
-            time.sleep(max(0.0, env.control_dt - (time.perf_counter() - frame_start)))
+            time.sleep(max(0.0, frame_dt - (time.perf_counter() - frame_start)))
 
 
 if __name__ == "__main__":

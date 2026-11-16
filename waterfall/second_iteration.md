@@ -140,6 +140,15 @@ are run with `tools/upstream/run_toddlerbot_policy.py`.
 - The same observation computed in upstream's simulator and in `SoccerEnv`
   from an identical state agrees to numerical tolerance.
 
+**Result**: done. `simulation/toddlerbot_policy.py` is the adapter;
+`--policy FOLDER` runs it in the viewer and the headless runner.
+`SoccerEnv.observation` gained `joint_velocities` and `orientation`, and
+`SoccerEnv.set_pose` starts a robot in a pose other than standing. The gate's
+"identical state" check uses states, observation frames, network outputs, and
+motor targets recorded in upstream's simulator (`tests/data`). Two
+dependencies were added: `onnxruntime` and `pyyaml` (for upstream's motor
+configuration files).
+
 ### 3. Close the sim-to-sim gap
 
 **Work**
@@ -158,6 +167,19 @@ are run with `tools/upstream/run_toddlerbot_policy.py`.
 - Get-up succeeds and walking tracks commands in `SoccerEnv` at rates agreed
   in stage 0, across several seeds, on the scaled pitch.
 - Every remaining difference from upstream's simulator is documented.
+
+**Result**: done; numbers and findings are in `toddlerbot_policy_spec.md`.
+The motor model was the whole gap: with it ported
+(`simulation/position_loop.py`, checked against torques recorded upstream),
+both pretrained policies behave in `SoccerEnv` as they do in upstream's
+simulator, command by command. No rates were agreed in stage 0, so the gate
+was read as "matches the stage 1 baseline", which it does, including the fall
+at the 0.1 m/s command. Metrics so far are measured by ad hoc scripts; stage
+4 turns them into the evaluation command.
+
+Two limits of the pretrained policies came out of this stage and shape stage
+5: walking is usable up to about 0.075 m/s, and the get-up only works from
+its exact start pose with the robot facing along a pitch axis.
 
 ### 4. Evaluation and video from a checkpoint
 
@@ -218,9 +240,15 @@ are run with `tools/upstream/run_toddlerbot_policy.py`.
 
 - **Pretrained policies may not match our variant or may not be available.**
   Stage 1 finds out immediately; the fallback is to do stage 5 first.
-- **The sim-to-sim gap may be large.** Stage 3 is the least predictable
-  stage. Its fallback is to evaluate in upstream's simulator and treat
-  `SoccerEnv` evaluation as a known gap.
+- **The sim-to-sim gap may be large.** Closed in stage 3: it was the motor
+  model.
+- **The pretrained get-up will not do for the demo.** It depends on the
+  heading-dependent friction of the simulator it was trained in and on its
+  exact start pose. "Fall and get up" in stage 4 can only be shown as "lie
+  down in the start pose, facing a pitch axis, and get up" until we train our
+  own in stage 5, with randomised friction, heading, and start pose.
+- **Friction cone.** MuJoCo's default cone makes friction depend on heading.
+  Upstream trains with it. Whether we keep it is a decision for stage 5.
 - **Upstream changes or breaks.** The checkout is recorded but not yet
   pinned by a script; that becomes necessary at stage 5, when a second
   machine is involved.
@@ -237,8 +265,8 @@ a policy file into a video.
 
 - [x] 0. Freeze the policy contract (`toddlerbot_policy_spec.md`)
 - [x] 1. Run upstream as it is (walk and get-up run; baseline recorded)
-- [ ] 2. Policy adapter in this repository
-- [ ] 3. Close the sim-to-sim gap
+- [x] 2. Policy adapter in this repository (`simulation/toddlerbot_policy.py`)
+- [x] 3. Close the sim-to-sim gap (upstream's motor model ported; behaviour matches)
 - [ ] 4. Evaluation and video from a checkpoint
 - [ ] 5. Train our own
 - [ ] 6. Review

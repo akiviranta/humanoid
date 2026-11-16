@@ -47,6 +47,35 @@ Controllers (`baseline_controllers.py`):
 - `random` sends uniform random joint targets around the standing pose.
 - `passive` switches the actuators off, so the robots collapse.
 
+## Learned ToddlerBot policies
+
+`toddlerbot_policy.py` runs get-up and walking policies trained by
+ToddlerBot's upstream stack. `--policy FOLDER` replaces `--controller` in the
+viewer and the headless runner, drives every ToddlerBot placed, and switches
+the environment to the policy's 50 Hz control step with no action filter.
+
+```sh
+CKPTS=assets/toddlerbot/ckpts
+./run_viewer.sh toddlerbot@-1,0 --policy $CKPTS/toddlerbot_2xc_walk_rsl_20251226_114612 --command 0.05 0 0
+./run_viewer.sh toddlerbot@-1,0 --policy $CKPTS/toddlerbot_2xc_get_up_rsl_20260214_145222
+uv run python -m simulation.headless toddlerbot@-1,0 --steps 750 \
+    --policy $CKPTS/toddlerbot_2xc_walk_rsl_20251226_114612 --command 0.05 0 0
+```
+
+`--command` is forward, lateral, turn (roughly m/s, m/s, rad/s) and only
+affects walking. A policy folder is what upstream distributes:
+`model_best.onnx`, `env_config.json`, and `args.json`. The pretrained ones
+come from the Google Drive folder linked in upstream's `README.md`. A get-up
+folder also needs `get_up_reference.json`, written once in upstream's own
+environment by `tools/upstream/export_get_up_reference.py`.
+
+What the policy observes and commands, and how the pretrained policies behave
+here compared with upstream's simulator, is in
+`waterfall/toddlerbot_policy_spec.md`. Known limits of the pretrained
+policies: forward walking is reliable up to about 0.075 m/s, and the get-up
+only works from its own start pose with the robot facing within about 10
+degrees of a pitch axis.
+
 ## Headless runs and tests
 
 ```sh
@@ -58,10 +87,16 @@ Checks to run after every change:
 
 ```sh
 uv run python -m unittest discover -s tests -v
-uv run ruff check simulation tests
-uv run ruff format --check simulation tests
+uv run ruff check simulation tests tools
+uv run ruff format --check simulation tests tools
 uv run mypy
 ```
+
+`tests/data` holds recordings from upstream's simulator that the policy
+adapter and the motor model are checked against. They are regenerated with
+`tools/upstream/run_toddlerbot_policy.py`, which runs in upstream's
+environment. Tests that need the pretrained networks are skipped when the
+checkpoints are not installed.
 
 The headless runner creates no graphics context. The saved `.npz` holds the
 `qpos` trajectory and the robot placements, which is what the viewer replays.
@@ -93,16 +128,18 @@ Robots start in a standing pose with their feet touching the ground. A
 position loop tracks the filtered joint targets every physics step:
 
 - ToddlerBot and Berkeley Humanoid Lite have torque motors, driven by
-  `torque = kp * (target - q) - kd * qdot`, clipped to a per-joint limit.
+  `torque = kp * (target - q) - kd * qdot` within per-joint limits
+  (`position_loop.py`).
+- ToddlerBot's limits are upstream's Dynamixel motor model: less torque at
+  speed, a separate braking limit, and gains and limits read from upstream's
+  configuration files. It is checked against torques recorded from upstream.
 - The OP3 uses the position actuators of its MuJoCo Menagerie model.
 
 Poses and gains are in `robots/`, with their sources. Two are not upstream
 values: Berkeley Humanoid Lite uses a leg `kp` of 80 instead of 20 and an
 ankle pitch of -0.2 rad instead of -0.3, because upstream stands with a
 learned policy and its defaults fall over under a plain pose hold. ToddlerBot
-uses upstream's simple position-gain model rather than its Dynamixel
-torque-speed model, and has no IMU in its model, so one is assumed at the
-torso origin.
+has no IMU in its model, so one is assumed at the torso origin.
 
 ## Robot model inventory
 

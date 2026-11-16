@@ -14,6 +14,11 @@ run a trained policy both in its simulator and on the real robot. Whatever it
 does at inference is the contract; the training environment
 (`locomotion/mjx_env.py`) must agree with it and has not been read in full.
 
+The executable form of this contract is `simulation/toddlerbot_policy.py`. It
+is tested against observations, outputs, and motor targets recorded in
+upstream's simulator (`tests/data`), so where this document and that test
+disagree, the test is right.
+
 ## Policy artefact
 
 | Item | Value | Status |
@@ -22,7 +27,8 @@ does at inference is the contract; the training environment
 | Companion | `env_config.json` in the same folder; holds every value marked "from config" below | Upstream fact |
 | Input | one float32 vector of `frame_stack * num_single_obs` values | Upstream fact |
 | Output | one float32 vector with one value per controlled motor | Upstream fact |
-| Distribution | Weights & Biases artefacts, or a Google Drive folder linked from upstream's `README.md` | Upstream fact; download not yet tried |
+| Distribution | Weights & Biases artefacts, or a Google Drive folder linked from upstream's `README.md` | Upstream fact; the Drive folder works |
+| Skill | `args.json` in the same folder, field `env` (`walk` or `get_up`) | Upstream fact |
 
 Because `env_config.json` travels with the policy, the adapter should read
 scales, sizes, and action parts from it rather than hard-code them.
@@ -87,13 +93,23 @@ Details that are easy to get wrong:
   get-up reference motion, `2 pi * step / num_frames`, where `num_frames` is
   the length of the reference (`reference/get_up_ref.py`). After `num_frames`
   steps the policy stops and holds its last target.
+- **Get-up phase rounding**: upstream recovers `step` as
+  `floor(step * 0.02 / 0.02)`, which rounds down on some steps (29 becomes
+  28), so the phase occasionally repeats a frame. The adapter reproduces this
+  rather than correcting it.
+- **Positions are relative to the home pose for both skills**, even though
+  get-up actions are offsets from a different pose.
+- **Angular velocity and orientation are one physics step old** in upstream's
+  simulator (it reads quantities MuJoCo computed before the last 1 ms
+  integration step). `SoccerEnv` has the same lag for the same reason. It is
+  not modelled on purpose and is far smaller than any real sensor delay.
 - **No linear velocity** is observed. It is in the critic's privileged
   observation only (`lin_vel`, motor position error, actuator force, stance).
 - **Noise and delay**: training adds observation noise (`NoiseConfig`) and
   the inference code adds none. Nothing to reproduce at inference.
 
-`SoccerEnv` already exposes the gyro. It does not yet expose motor velocities
-or the root quaternion; both are needed.
+`SoccerEnv.observation` exposes all of this: `joint_positions`,
+`joint_velocities`, `gyro`, and `orientation`.
 
 ## Command
 
@@ -110,8 +126,12 @@ with a wider range (stage 5), not a configuration change.
 The walking wrapper also modifies the command: it integrates the turn command
 into a target yaw and, when the robot is more than 0.2 rad off that target
 with no turn commanded, overrides the command to turn back with zero
-translation. This heading hold is part of how upstream's walking behaves and
-should be reproduced or deliberately left out, not forgotten.
+translation. The turn-back rates are not symmetric: 0.8 for a positive error,
+-0.2 for a negative one. While the robot is within 0.2 rad of the target, the
+turn command the network sees is zero even if a turn is commanded, so a
+commanded turn reaches the network only once the target has moved 0.2 rad
+ahead. This heading hold is part of how upstream's walking behaves; the
+adapter reproduces it and a recorded rollout checks it.
 
 Get-up takes a zero command.
 
@@ -137,9 +157,12 @@ Consequences for `SoccerEnv`:
   motion, not the home pose, and the robot must start lying in the pose that
   reference starts from. The adapter therefore needs two things from
   upstream's reference data: that first frame and the reference length.
+- During the first 3 s of a get-up, upstream overrides the two neck targets
+  with the reference's first frame.
 - Before the policy starts, upstream spends 7 s moving to the default pose
-  and holds it. `SoccerEnv` resets directly into that pose, which serves the
-  same purpose.
+  and holding it (1 s of holding before a get-up). `PolicyController` holds
+  the default pose for 1 s instead. This is not cosmetic: see the 0.1 m/s row
+  in the comparison below.
 
 ## Motor model
 
@@ -166,11 +189,19 @@ are in `descriptions/default.yml`:
 
 The other motor types have rows in the same file. Status: upstream fact.
 
-Repository fact: `SoccerEnv` currently holds ToddlerBot with the same `kp`
-values but no derivative term and a flat 10 N m limit. That is three to
-fifteen times more torque than the real motors have, with less damping. A
-policy trained against the model above should not be expected to behave the
-same until this is ported (stage 3).
+Repository fact: `SoccerEnv` uses this model for ToddlerBot
+(`simulation/position_loop.py`), with gains and limits read from upstream's
+`default.yml` and `robot.yml`. On 298 evaluations recorded from upstream,
+including speeds where the driving torque tapers, the torques agree to 1e-6
+N m. No recorded joint exceeded its `q_dot_max`, so the over-speed rule is
+implemented from the code and not checked against a recording. One detail of
+that rule: upstream tests the sign of `q_dot * a` (the target), not of the
+error; reproduced as it is.
+
+Before this port, `SoccerEnv` held ToddlerBot with the same `kp` but no
+derivative term and a flat 10 N m limit. With that, the walking policy fell
+within seconds for every non-zero command and the get-up failed. The motor
+model was the whole sim-to-sim gap.
 
 ## Training-side facts, for stage 5
 
@@ -201,12 +232,16 @@ same until this is ported (stage 3).
 
 ## Still open
 
-- The lying pose and first frame of the get-up reference must be exported
-  from upstream for the adapter (stage 2). The reference itself is known: 400
-  frames, 8.0 s, starting with the torso at z = 0.13 m and pitched back about
-  70 degrees, ending upright.
-- The simple `kp`-only hold that `SoccerEnv` uses for ToddlerBot must be
-  replaced by upstream's motor model (stage 3).
+Nothing blocks stages 4 and 5. Recorded for later:
+
+- The over-speed rule of the motor model has no recording to check against.
+- The friction cone (see "Findings" below) is a decision to take before
+  training our own policies.
+
+The get-up reference is exported by
+`tools/upstream/export_get_up_reference.py` into `get_up_reference.json` next
+to the policy: 400 frames (8.0 s), the first frame's motor targets, and the
+lying start pose (torso at z = 0.13 m, pitched about 70 degrees).
 
 ## Models and simulators upstream uses
 
@@ -214,9 +249,13 @@ same until this is ported (stage 3).
 | --- | --- | --- | --- |
 | Model file | `toddlerbot_2xc_mjx.xml` | `toddlerbot_2xc.xml` | `toddlerbot_2xc.xml` |
 | Self-collision pairs | 4 | 65 | 65 |
+| Floor | flat terrain tile | generated flat terrain: a plane, friction 1.0 | pitch plane, friction 1.0 |
+| Floor contacts | explicit pairs | explicit pairs | collision bitmasks (see `SoccerEnv`) |
+| Friction cone | pyramidal | pyramidal | pyramidal |
 | Physics timestep | 0.005 s | 0.001 s | 0.001 s |
-| Steps per action | 4 | 20 | configurable |
-| Motor model | upstream's | upstream's | simple hold, to be replaced |
+| Steps per action | 4 | 20 | 20 for these policies |
+| Motor model | upstream's | upstream's | upstream's, ported |
+| MuJoCo | MJX | 3.3.4 | 3.16 |
 
 The two model files differ only in their contact pairs and solver iteration
 count. Upstream's CPU simulator therefore already runs MJX-trained policies
@@ -255,3 +294,59 @@ What this establishes:
   start joint configuration) it did not get up.
 - Upstream's `--init_from_ref` does nothing for the get-up policy, because
   the policy does not keep its reference; the runner script works around it.
+
+## Stage 3 comparison: the same policies in `SoccerEnv`
+
+One ToddlerBot at (-1, 0) on its scaled pitch, 15 s of walking per command
+after `PolicyController`'s 1 s hold, speeds averaged from 2 s onwards.
+Upstream's numbers are the stage 1 baseline above.
+
+| Walk command (forward, lateral, turn) | Upstream's simulator | `SoccerEnv` |
+| --- | --- | --- |
+| 0, 0, 0 | stands | stands |
+| 0.05, 0, 0 | 0.064 m/s | 0.065 m/s |
+| 0.075, 0, 0 | 0.077 m/s | 0.074 m/s |
+| 0.1, 0, 0 | falls about 3 s after starting | falls 1.7 s after starting |
+| -0.05, 0, 0 | 0.014 m/s backward | 0.014 m/s backward |
+| 0, 0.05, 0 | 0.04 m/s forward, 0.015 m/s sideways | 0.040 m/s forward, 0.016 m/s sideways |
+| 0, 0, 0.5 | turns | turns at 0.39 rad/s |
+
+Across twelve starting headings (every 30 degrees), 20 s each: 12 of 12
+upright at 0.05 (0.065 to 0.066 m/s) and at 0.075 (0.074 to 0.077 m/s); 0 of
+12 upright at 0.1.
+
+Get-up from the reference start pose: upright at standing height 6.4 s after
+the policy starts, when the robot faces along a pitch axis.
+
+Tests pin the pieces this rests on: observation frames built from 160
+recorded states per skill agree with upstream's to 2e-5, motor targets to
+1e-6, and the network run on recorded states reproduces upstream's targets
+to 1e-3.
+
+## Findings
+
+- **The motor model was the gap.** Nothing else had to change for the
+  pretrained policies to behave in `SoccerEnv` as they do upstream.
+- **The 0.1 m/s command depends on how the walk starts.** Started from the
+  exact home pose at rest, the robot walks at 0.084 m/s and stays up in 12 of
+  12 headings. Started after standing for 0.5 s or more, as upstream does and
+  as a real robot would, it falls in every run. In upstream's own scene a
+  1e-4 rad change of the starting joint angles flips the outcome. The policy
+  is at the edge of what it can do there; 0.075 m/s is the usable limit.
+- **The pretrained get-up is tied to the simulator it was trained in.** It
+  succeeds with the robot facing within 10 degrees of a pitch axis and fails
+  from 15 degrees on. The cause is the pyramidal friction cone, MuJoCo's
+  default and what upstream trains with: it gives more friction along the
+  world axes than diagonally, and the get-up was trained facing one axis with
+  domain randomisation switched off. With the elliptic cone, which is the
+  same in every direction, it fails at every heading, and with the pyramidal
+  cone at friction 0.8 instead of 1.0 it fails as well. It also only works
+  from its exact start pose. A get-up for the pitch, and for a real floor,
+  has to be trained by us with randomised friction, heading, and start pose
+  (stage 5).
+- **Walking does not have this problem**: same speeds with either cone and at
+  every heading. It was trained with friction randomised from 0.4 to 1.0.
+- **Decision to take before stage 5**: which friction cone `SoccerEnv` and
+  our training use. Real friction does not depend on heading, which argues
+  for the elliptic cone; upstream trains with the pyramidal one. `SoccerEnv`
+  keeps MuJoCo's default (pyramidal) for now so that it matches upstream.

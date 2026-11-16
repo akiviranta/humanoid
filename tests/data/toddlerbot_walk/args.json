@@ -1,0 +1,14 @@
+{
+    "robot": "toddlerbot_2xc",
+    "env": "walk",
+    "eval": "",
+    "n_eval": 4,
+    "restore": "results/toddlerbot_2xc_walk_rsl_20251225_204059/model_best.pt",
+    "ref": "",
+    "gin_file": "walk",
+    "gin_config": "",
+    "note": "",
+    "brax": false,
+    "symmetry": false,
+    "torch": true
+}

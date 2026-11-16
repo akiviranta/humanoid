@@ -14,8 +14,8 @@ Actions
     Targets are clipped to ``player.lower``/``player.upper``, then filtered
     once per control step as ``u = f * u_previous + (1 - f) * a`` with
     ``f = action_filter`` (0.8 in the paper). A low-level position loop tracks
-    ``u`` at the physics rate: an explicit PD torque for torque-motor robots,
-    the model's own position actuators otherwise.
+    ``u`` at the physics rate: the model's own position actuators where a
+    robot has them, otherwise the torque law in ``position_loop.PositionLoop``.
 
 Observations
     See ``SoccerEnv.observation``.
@@ -32,7 +32,8 @@ import numpy as np
 import numpy.typing as npt
 
 from .pitch import PitchConfig, build_pitch
-from .robots import OP3, BerkeleyHumanoidLite, Robot, ToddlerBot
+from .position_loop import PositionLoop
+from .robots import OP3, BerkeleyHumanoidLite, JointPD, Robot, ToddlerBot
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int_]
@@ -183,6 +184,7 @@ class SoccerEnv:
                 )
         self.model = spec.compile()
         self.data = mujoco.MjData(self.model)
+        self._placements = dict(zip(names, placements, strict=True))
 
         self.players: dict[str, Player] = {}
         offset = 0
@@ -206,20 +208,20 @@ class SoccerEnv:
         )
         # Torque motors have no bias term; position actuators do.
         self._is_motor = self.model.actuator_biastype[self._actuators] == mujoco.mjtBias.mjBIAS_NONE
-        gains = []
+        unused = JointPD(kp=0.0, kd=0.0, torque_limit=1.0)
+        gains: list[JointPD] = []
         for player in players:
             reference = player.robot.standing_reference()
             for joint, actuator in zip(player.joint_names, player.actuators, strict=True):
                 if self.model.actuator_biastype[actuator] != mujoco.mjtBias.mjBIAS_NONE:
-                    gains.append((0.0, 0.0, 0.0))
+                    gains.append(unused)
                 elif joint in reference.gains:
-                    gain = reference.gains[joint]
-                    gains.append((gain.kp, gain.kd, gain.torque_limit))
+                    gains.append(reference.gains[joint])
                 else:
                     raise ValueError(
                         f"{player.robot.name}: torque-driven joint {joint!r} has no PD gains"
                     )
-        self._kp, self._kd, self._torque_limit = np.array(gains, dtype=float).reshape(-1, 3).T
+        self._position_loop = PositionLoop(gains)
         self._filter_state = self._standing.copy()
         self._history: dict[str, deque[dict[str, FloatArray]]] = {}
         self.reset()
@@ -283,19 +285,65 @@ class SoccerEnv:
                 self.data.qpos[self.model.joint(prefix + joint).qposadr[0]] = angle
         mujoco.mj_forward(self.model, self.data)
         for player in self.players.values():
-            clearance = min(
-                mujoco.mj_geomDistance(self.model, self.data, geom, self._pitch_geom, 10.0, None)
-                for geom in player.collision_geoms
-            )
-            self.data.qpos[player.root_qpos + 2] -= clearance
+            self._ground(player)
         mujoco.mj_forward(self.model, self.data)
         self._filter_state = self._standing.copy()
-        self._history = {
-            name: deque(
-                [self._frame(player)] * self.config.frame_stack, maxlen=self.config.frame_stack
-            )
-            for name, player in self.players.items()
-        }
+        self._history = {name: self._fresh_history(player) for name, player in self.players.items()}
+
+    def set_pose(
+        self,
+        name: str,
+        joint_positions: Mapping[str, float],
+        root_quat: Sequence[float] = (1.0, 0.0, 0.0, 0.0),
+    ) -> None:
+        """Put one robot at rest in a given pose, on the ground at its placement.
+
+        This is how a task starts a robot anywhere other than standing, for
+        example lying down. ``joint_positions`` maps joint names (actuated or
+        passive, without the player prefix) to radians; joints not named keep
+        their current position. ``root_quat`` is the root body's orientation
+        (w x y z) relative to the placement, so the default is upright and
+        facing the placement's yaw. The robot's velocities are zeroed, its
+        position targets become the new pose, and its observation history
+        restarts from it. Other robots and the ball are left as they are.
+        """
+        player = self.players[name]
+        prefix = f"{name}/"
+        for joint, angle in joint_positions.items():
+            self.data.qpos[self.model.joint(prefix + joint).qposadr[0]] = angle
+            if joint in player.joint_names:
+                self._filter_state[player.controls][player.joint_names.index(joint)] = angle
+        placement = self._placements[name]
+        root = player.root_qpos
+        self.data.qpos[root : root + 2] = (placement.x, placement.y)
+        mujoco.mju_mulQuat(
+            self.data.qpos[root + 3 : root + 7], placement.quat, np.array(root_quat, dtype=float)
+        )
+        for index in range(self.model.njnt):
+            if self.model.joint(index).name.startswith(prefix):
+                dof = self.model.jnt_dofadr[index]
+                width = 6 if self.model.jnt_type[index] == mujoco.mjtJoint.mjJNT_FREE else 1
+                self.data.qvel[dof : dof + width] = 0.0
+        mujoco.mj_forward(self.model, self.data)
+        self._ground(player)
+        mujoco.mj_forward(self.model, self.data)
+        self._history[name] = self._fresh_history(player)
+
+    def _ground(self, player: Player) -> None:
+        """Move a robot vertically until its lowest collision geom touches the pitch.
+
+        Geom positions must be current (``mj_forward``) before the call and
+        are stale after it.
+        """
+        clearance = min(
+            mujoco.mj_geomDistance(self.model, self.data, geom, self._pitch_geom, 10.0, None)
+            for geom in player.collision_geoms
+        )
+        self.data.qpos[player.root_qpos + 2] -= clearance
+
+    def _fresh_history(self, player: Player) -> deque[dict[str, FloatArray]]:
+        stack = self.config.frame_stack
+        return deque([self._frame(player)] * stack, maxlen=stack)
 
     def step(
         self, actions: Mapping[str, FloatArray] | None = None, *, powered: bool = True
@@ -325,9 +373,13 @@ class SoccerEnv:
         for _ in range(self.config.control_substeps):
             # Evaluated every physics step: this stands in for a motor-side
             # position loop, which is much faster than the policy.
-            torque = self._kp * (self._filter_state - self.data.qpos[self._qpos])
-            torque -= self._kd * self.data.qvel[self._dofs]
-            torque = np.clip(torque, -self._torque_limit, self._torque_limit)
+            # The acceleration is the one computed during the previous step.
+            torque = self._position_loop.torque(
+                self._filter_state,
+                self.data.qpos[self._qpos],
+                self.data.qvel[self._dofs],
+                self.data.qacc[self._dofs],
+            )
             self.data.ctrl[self._actuators] = np.where(self._is_motor, torque, self._filter_state)
             mujoco.mj_step(self.model, self.data)
         for name, player in self.players.items():
@@ -345,6 +397,8 @@ class SoccerEnv:
 
         ====================  ========  =======================================
         joint_positions       (S, n)    rad, ``player.joint_names`` order
+        joint_velocities      (S, n)    rad/s, same order
+        orientation           (S, 4)    root body quaternion, w x y z, world
         accelerometer         (S, 3)    m/s^2, IMU site frame
         gyro                  (S, 3)    rad/s, IMU site frame
         gravity               (S, 3)    unit vector, IMU site frame
@@ -359,9 +413,10 @@ class SoccerEnv:
 
         Positions are relative to the player's root body; positions and
         velocities are expressed in the root body frame and only x and y are
-        kept. APPROXIMATION: velocities are exact simulator values, while the
-        paper differentiates motion-capture positions; there is no noise or
-        delay.
+        kept. APPROXIMATION: velocities and the orientation are exact
+        simulator values, while the paper differentiates motion-capture
+        positions and a real robot estimates its orientation from the IMU;
+        there is no noise or delay.
         """
         player = self.players[name]
         frames = self._history[name]
@@ -369,6 +424,8 @@ class SoccerEnv:
             key: np.stack([frame[key] for frame in frames])
             for key in (
                 "joint_positions",
+                "joint_velocities",
+                "orientation",
                 "accelerometer",
                 "gyro",
                 "gravity",
@@ -405,6 +462,8 @@ class SoccerEnv:
         root_to_world = self.data.xmat[player.root_body].reshape(3, 3)
         return {
             "joint_positions": self.data.qpos[player.joint_qpos].copy(),
+            "joint_velocities": self.data.qvel[player.joint_dofs].copy(),
+            "orientation": self.data.xquat[player.root_body].copy(),
             "accelerometer": sensors[player.accelerometer : player.accelerometer + 3].copy(),
             "gyro": sensors[player.gyro : player.gyro + 3].copy(),
             "gravity": imu_to_world.T @ np.array([0.0, 0.0, -1.0]),
@@ -413,7 +472,10 @@ class SoccerEnv:
         }
 
     def _linear_velocity(self, body: int) -> FloatArray:
-        """World-frame linear velocity of a body's origin."""
+        """World-frame linear velocity of a body's frame origin."""
         velocity = np.zeros(6)
-        mujoco.mj_objectVelocity(self.model, self.data, mujoco.mjtObj.mjOBJ_BODY, body, velocity, 0)
+        # XBODY is the body frame; BODY would be its centre-of-mass frame.
+        mujoco.mj_objectVelocity(
+            self.model, self.data, mujoco.mjtObj.mjOBJ_XBODY, body, velocity, 0
+        )
         return velocity[3:]

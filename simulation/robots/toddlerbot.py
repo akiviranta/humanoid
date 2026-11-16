@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import functools
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import mujoco
+import yaml
 
 from .humanoid import Humanoid
 from .standing_reference import JointPD, StandingReference
@@ -27,6 +28,24 @@ class ToddlerBot(Humanoid):
     def _description_dir(cls) -> Path:
         root = Path(__file__).resolve().parents[2]
         return root / "assets" / "toddlerbot" / "toddlerbot" / "descriptions" / cls.variant
+
+    @classmethod
+    def _upstream_config(cls) -> dict[str, Any]:
+        """Upstream's robot configuration: defaults overridden per variant."""
+
+        def merge(base: dict[str, Any], override: dict[str, Any]) -> None:
+            for key, value in override.items():
+                if isinstance(value, dict) and isinstance(base.get(key), dict):
+                    merge(base[key], value)
+                else:
+                    base[key] = value
+
+        directory = cls._description_dir()
+        config: dict[str, Any] = yaml.safe_load((directory.parent / "default.yml").read_text())
+        for name in ("robot.yml", "motors.yml"):
+            if (directory / name).is_file():
+                merge(config, yaml.safe_load((directory / name).read_text()) or {})
+        return config
 
     @classmethod
     def model_candidates(cls) -> tuple[Path, ...]:
@@ -59,21 +78,27 @@ class ToddlerBot(Humanoid):
             for j in range(model.njnt)
             if model.jnt_type[j] == mujoco.mjtJoint.mjJNT_HINGE
         }
-        # APPROXIMATION: gains come from upstream's `_pos` variant of the same
-        # model, which holds positions with plain `kp` actuators, +-10 N m
-        # force range, and no derivative term (the joints' own damping and
-        # friction loss provide it). Upstream's higher-fidelity path is a
-        # Dynamixel model with a torque-speed curve
-        # (toddlerbot/sim/motor_control.py); it is not reproduced here and
-        # should replace this before any training.
-        pos_path = cls._description_dir() / f"{cls.variant}_pos.xml"
-        pos_model = mujoco.MjModel.from_xml_path(str(pos_path))
+        # Upstream's Dynamixel motor model (toddlerbot/sim/motor_control.py),
+        # the one its policies are trained against, with parameters read from
+        # upstream's own configuration files. Upstream identified the
+        # per-motor-type limits on real motors. `kp` and `kd` in the files
+        # are Dynamixel register values; the two ratios convert them to
+        # N m/rad and N m s/rad.
+        config = cls._upstream_config()
+        actuators = config["actuators"]
         gains = {}
-        for a in range(pos_model.nu):
-            joint = pos_model.joint(pos_model.actuator_trnid[a, 0]).name
+        for joint, motor in config["motors"].items():
+            if joint not in positions:
+                continue  # a motor of another variant, such as a gripper
+            limits = actuators[motor["motor"]]
             gains[joint] = JointPD(
-                kp=float(pos_model.actuator_gainprm[a, 0]),
-                kd=0.0,
-                torque_limit=float(pos_model.actuator_forcerange[a, 1]),
+                kp=motor["kp"] / actuators["kp_ratio"],
+                kd=limits["kd_min"] + motor["kd"] / actuators["kd_ratio"],
+                torque_limit=limits["tau_max"],
+                brake_limit=limits["tau_brake_max"],
+                taper_speed=limits["q_dot_tau_max"],
+                max_speed=limits["q_dot_max"],
+                torque_at_max_speed=limits["tau_q_dot_max"],
+                yielding_gain=actuators["passive_active_ratio"],
             )
         return StandingReference(joint_positions=positions, gains=gains)

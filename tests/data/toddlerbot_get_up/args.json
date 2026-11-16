@@ -1,0 +1,14 @@
+{
+    "robot": "toddlerbot_2xc",
+    "env": "get_up",
+    "eval": "",
+    "n_eval": 1,
+    "restore": "",
+    "ref": "",
+    "gin_file": "get_up",
+    "gin_config": "",
+    "note": "",
+    "brax": false,
+    "symmetry": false,
+    "torch": true
+}
