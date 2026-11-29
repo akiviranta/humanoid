@@ -29,6 +29,19 @@ from .baseline_controllers import CONTROLLERS, Controller
 from .soccer_env import ROBOTS, Placement, SoccerConfig, SoccerEnv
 from .toddlerbot_policy import PolicyController, add_policy_arguments, policy_config
 
+# Live walking command for --policy: GLFW key code -> (command index, change).
+# Up/down: forward, left/right: turn, comma/period: sideways, slash: stop.
+COMMAND_KEYS = {
+    265: (0, 0.025),
+    264: (0, -0.025),
+    263: (2, 0.25),
+    262: (2, -0.25),
+    ord(","): (1, 0.025),
+    ord("."): (1, -0.025),
+    ord("/"): (0, 0.0),
+}
+COMMAND_LIMITS = (0.1, 0.05, 1.0)  # the ranges the pretrained walk was trained on
+
 DEFAULT_ROBOTS = ("toddlerbot@-0.8,0,0", "toddlerbot@0.8,0,180")
 
 
@@ -67,10 +80,12 @@ def main() -> None:
     if trajectory is not None and trajectory.shape[1:] != (env.model.nq,):
         parser.error(f"trajectory does not match this scene (expected {env.model.nq} positions)")
 
+    command = list(args.command)
+
     def make_controller() -> Controller:
         # A policy keeps state between steps, so each episode gets a new one.
         if args.policy:
-            return PolicyController(args.policy, args.command)
+            return PolicyController(args.policy, command)
         return CONTROLLERS[args.controller]
 
     controller = make_controller()
@@ -85,8 +100,25 @@ def main() -> None:
         nonlocal reset_requested
         if key == ord("R"):
             reset_requested = True
+        elif args.policy and key in COMMAND_KEYS:
+            index, change = COMMAND_KEYS[key]
+            limit = COMMAND_LIMITS[index]
+            if change == 0:
+                command[:] = [0.0, 0.0, 0.0]
+            else:
+                command[index] = float(np.clip(command[index] + change, -limit, limit))
+            print(
+                f"command: forward {command[0]:+.3f}  lateral {command[1]:+.3f}  "
+                f"turn {command[2]:+.2f}",
+                flush=True,
+            )
 
     print("R: reset.  Double-click a body, then Ctrl+right-drag to push it.", flush=True)
+    if args.policy:
+        print(
+            "Walking command: arrows forward/back and turn, comma/period sideways, slash stops.",
+            flush=True,
+        )
     with mujoco.viewer.launch_passive(env.model, env.data, key_callback=on_key) as viewer:
         index = 0
         while viewer.is_running():
@@ -96,6 +128,8 @@ def main() -> None:
                 controller = make_controller()
                 reset_requested, index = False, 0
             if trajectory is None:
+                if isinstance(controller, PolicyController):
+                    controller.command = tuple(command)
                 controller(env, rng)
             else:
                 env.data.qpos[:] = trajectory[index]

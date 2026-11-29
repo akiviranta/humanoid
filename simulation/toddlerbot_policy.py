@@ -194,6 +194,7 @@ class ToddlerBotPolicy:
         self._step = 0
         self._base_yaw: float | None = None
         self._target_yaw = 0.0
+        self._heading = 0.0
         self._held: FloatArray | None = None
         # The walking command after the heading hold, as the network saw it.
         self.command: FloatArray = np.zeros(self.command_size)
@@ -202,6 +203,15 @@ class ToddlerBotPolicy:
     def done(self) -> bool:
         """True once a get-up has run its course and holds its last target."""
         return self._held is not None
+
+    def hold_current_heading(self) -> None:
+        """Make the heading hold keep the direction the robot faces now.
+
+        After a commanded turn the held heading is where the turn command
+        would have taken an ideal robot, which is usually further than the
+        real one got; without this the robot keeps turning to catch up.
+        """
+        self._target_yaw = self._heading
 
     @property
     def default_targets(self) -> FloatArray:
@@ -245,7 +255,8 @@ class ToddlerBotPolicy:
         position = joint_positions - self._home
         if self.skill == "walk":
             angle = 2 * np.pi * self._step * self.control_dt / self._cycle_time
-            self.command = self._heading_hold(np.array(command, dtype=float), yaw(relative))
+            self._heading = yaw(relative)
+            self.command = self._heading_hold(np.array(command, dtype=float), self._heading)
             position[self._blanked] = 0.0
         else:
             # Upstream recovers the step count from the elapsed time, and the

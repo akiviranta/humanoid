@@ -13,15 +13,19 @@ are skipped unless the checkpoints are unpacked under ``assets/toddlerbot``.
 
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import imageio.v2 as imageio
 import mujoco
 import numpy as np
 import numpy.typing as npt
 
+from simulation.evaluate import evaluate
 from simulation.position_loop import PositionLoop
 from simulation.robots import JointPD
 from simulation.soccer_env import (
@@ -300,6 +304,32 @@ class NetworkTests(unittest.TestCase):
                 np.testing.assert_allclose(
                     targets, rollout["target"][step], atol=1e-3, err_msg=f"{skill} step {step}"
                 )
+
+    def test_evaluation_writes_metrics_and_video(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            metrics = evaluate("get_up", None, NETWORKS["get_up"], output, size=(160, 120))
+            self.assertTrue(metrics["success"])
+            self.assertLess(metrics["time_to_stand_s"], 8.0)
+            self.assertEqual(json.loads((output / "get_up.json").read_text()), metrics)
+            # About 11 s of video at 25 frames per second.
+            frames = imageio.mimread(output / "get_up.mp4", memtest=False)
+            self.assertGreater(len(frames), 250)
+            self.assertEqual(frames[0].shape, (120, 160, 3))
+            self.assertGreater(float(np.std(frames[-1])), 1.0)  # not a blank image
+
+    def test_walk_to_ball_after_getting_up(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            metrics = evaluate(
+                "to_ball", NETWORKS["walk"], NETWORKS["get_up"], Path(folder), video=False
+            )
+        self.assertTrue(metrics["reached_ball"])
+        self.assertIsNone(metrics["fell_at_s"])
+
+    def test_evaluation_needs_the_right_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(ValueError):
+                evaluate("square", None, NETWORKS["get_up"], Path(folder))
 
     def test_controller_drives_only_toddlerbots(self) -> None:
         env = SoccerEnv(policy_config([Placement("toddlerbot", -0.5), Placement("op3", 0.5)]))

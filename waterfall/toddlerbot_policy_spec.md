@@ -332,7 +332,14 @@ to 1e-3.
   12 headings. Started after standing for 0.5 s or more, as upstream does and
   as a real robot would, it falls in every run. In upstream's own scene a
   1e-4 rad change of the starting joint angles flips the outcome. The policy
-  is at the edge of what it can do there; 0.075 m/s is the usable limit.
+  is at the edge of what it can do there.
+- **0.075 m/s is only safe when held from the start.** Stage 4 found that
+  switching from a zero command to 0.075 one to five control steps into the
+  gait cycle makes the robot fall about 3 s later, while switching at 0, 18,
+  or 36 steps (the cycle is 36 steps) does not. A 0.05 command survived every
+  switching moment tried and gives 0.065 m/s. The scripted scenarios
+  therefore command 0.05. A policy for the pitch has to accept command
+  changes at any moment, which is one more reason to train our own.
 - **The pretrained get-up is tied to the simulator it was trained in.** It
   succeeds with the robot facing within 10 degrees of a pitch axis and fails
   from 15 degrees on. The cause is the pyramidal friction cone, MuJoCo's

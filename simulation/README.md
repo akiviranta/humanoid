@@ -63,7 +63,9 @@ uv run python -m simulation.headless toddlerbot@-1,0 --steps 750 \
 ```
 
 `--command` is forward, lateral, turn (roughly m/s, m/s, rad/s) and only
-affects walking. A policy folder is what upstream distributes:
+affects walking. In the viewer the command can be changed while the policy
+runs: up/down arrows for forward and back, left/right arrows to turn, comma
+and period to step sideways, slash to stop. A policy folder is what upstream distributes:
 `model_best.onnx`, `env_config.json`, and `args.json`. The pretrained ones
 come from the Google Drive folder linked in upstream's `README.md`. A get-up
 folder also needs `get_up_reference.json`, written once in upstream's own
@@ -72,9 +74,25 @@ environment by `tools/upstream/export_get_up_reference.py`.
 What the policy observes and commands, and how the pretrained policies behave
 here compared with upstream's simulator, is in
 `waterfall/toddlerbot_policy_spec.md`. Known limits of the pretrained
-policies: forward walking is reliable up to about 0.075 m/s, and the get-up
-only works from its own start pose with the robot facing within about 10
-degrees of a pitch axis.
+policies: a forward command of 0.05 is safe at any moment, 0.075 can make
+the robot fall if it arrives at the wrong point of the gait cycle, and 0.1
+falls. The get-up only works from its own start pose with the robot facing
+within about 10 degrees of a pitch axis.
+
+### Metrics and video from a policy
+
+```sh
+uv run python -m simulation.evaluate to_ball --walk $CKPTS/WALK --get-up $CKPTS/GET_UP
+uv run python -m simulation.evaluate square --walk $CKPTS/WALK
+uv run python -m simulation.evaluate get_up --get-up $CKPTS/GET_UP
+uv run python -m simulation.evaluate commands --walk $CKPTS/WALK --no-video
+```
+
+Each run writes `results/eval/<scenario>.json` and `<scenario>.mp4`, rendered
+offscreen with no window. On Linux without a display set `MUJOCO_GL=egl`.
+The scenarios and their metrics are described at the top of `evaluate.py`.
+Their steering is deliberately crude scripted logic on top of the walking
+command; it is a placeholder for the soccer policy, not a controller to keep.
 
 ## Headless runs and tests
 

@@ -197,6 +197,20 @@ its exact start pose with the robot facing along a pitch axis.
 - A video exists for each scenario with the pretrained policies. This is the
   first demo.
 
+**Result**: done on macOS; not yet run on Linux. `simulation/evaluate.py`
+has four scenarios (`commands`, `square`, `get_up`, `to_ball`), each writing
+a JSON file of metrics and an `.mp4`. With the pretrained policies: get-up
+in 6.2 s; get up and walk 1.3 m to the ball in a further 21 s; a 0.4 m
+square in 46 s, ending 0.11 m from its start. The viewer takes a live
+walking command from the keyboard (not exercised by a test, since it needs
+a window). "Fall and get up" is, as expected, "start lying in the policy's
+start pose and get up". One dependency was added: `imageio[ffmpeg]`, which
+brings its own video encoder.
+
+Open at this gate: the command has to be run once on headless Linux
+(`MUJOCO_GL=egl`), which will happen when the NVIDIA machine is set up in
+stage 5.
+
 ### 5. Train our own
 
 **Work**
@@ -267,6 +281,6 @@ a policy file into a video.
 - [x] 1. Run upstream as it is (walk and get-up run; baseline recorded)
 - [x] 2. Policy adapter in this repository (`simulation/toddlerbot_policy.py`)
 - [x] 3. Close the sim-to-sim gap (upstream's motor model ported; behaviour matches)
-- [ ] 4. Evaluation and video from a checkpoint
+- [x] 4. Evaluation and video from a checkpoint (macOS; headless Linux still to be run)
 - [ ] 5. Train our own
 - [ ] 6. Review
